@@ -1,0 +1,61 @@
+:root { --tblr-font-sans-serif: "Pretendard Variable", Pretendard, "Malgun Gothic", sans-serif; }
+body { display: flex; min-height: 100vh; background: #eef1f5; }
+.sidebar { flex: 0 0 200px; padding: 20px 12px; background: #1e293b; color: #cbd5e1; }
+.brand { margin: 0 8px 20px; color: #fff; font-size: 17px; font-weight: 700; }
+.sidebar a { display: block; margin-bottom: 2px; padding: 9px 12px; border-radius: 8px; color: inherit; text-decoration: none; }
+.sidebar a:hover, .sidebar a[aria-current="page"] { background: #334155; color: #fff; }
+.sidebar a[aria-current="page"] { font-weight: 600; }
+#recent-months { margin-top: 22px; font-size: .8rem; }
+#recent-months p { margin: 0 12px 4px; color: #fff; }
+#recent-months a { padding-block: 5px; }
+main { flex: 1; min-width: 0; padding: 22px 26px; background: #f5f7fb; }
+.page-heading, .actions { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem; }
+.page-heading { justify-content: space-between; margin-bottom: 1rem; }
+.page-heading h1 { margin: 0; }
+.actions .month-input { width: auto; }
+.summary { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .75rem; }
+.num { font-variant-numeric: tabular-nums; text-align: right; white-space: nowrap; }
+.table th { font-size: 12px; }
+.payroll-table .num { text-align: right; }
+.payroll-table td { overflow-wrap: anywhere; }
+.hours-control { display: inline-flex; gap: .25rem; align-items: center; }
+.hours-input { width: 6rem; text-align: right; }
+.account-number { color: #64748b; font-size: .85rem; }
+.copy-account, .mobile-label, .print-hours { display: none; }
+.staff-list { margin-bottom: 1rem; }
+.staff-list .list-group-item { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: .75rem; overflow-wrap: anywhere; }
+.staff-form { scroll-margin-top: 1rem; }
+.staff-form .form-label { display: block; }
+.staff-form .form-control { margin-top: .25rem; }
+.backup-picker { max-width: 28rem; }
+@media screen and (max-width: 767px) {
+  body { display: block; }
+  .sidebar { padding: 12px; }
+  .brand { margin: 0 4px 8px; }
+  .sidebar nav { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); }
+  .sidebar a { padding: 8px 2px; text-align: center; font-size: .8rem; }
+  #recent-months { display: none; }
+  main { padding: 14px; }
+  .actions .btn { flex-grow: 1; }
+  .payroll-card { border: 0; background: transparent; box-shadow: none; }
+  .payroll-card .table-responsive { overflow: visible; }
+  .payroll-table, .payroll-table tbody { display: block; }
+  .payroll-table thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+  .payroll-table tr { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: .5rem; margin-bottom: .65rem; padding: .85rem; background: #fff; border: 1px solid #dce1e7; border-radius: 6px; }
+  .payroll-table tr td { padding: 0; border: 0; background: transparent; }
+  .payroll-table td:nth-child(2) { grid-row: 2; grid-column: 1; align-self: center; text-align: left; }
+  .payroll-table td:nth-child(3) { grid-row: 2; grid-column: 2; }
+  .payroll-table td:nth-child(4) { grid-row: 1; grid-column: 2; }
+  .payroll-table td:last-child { grid-column: 1 / -1; }
+  .copy-account { display: inline-block; margin-left: .4rem; }
+  .mobile-label { display: inline; color: #64748b; font-size: .8rem; }
+  .hours-input { width: 4.25rem; }
+}
+@media print {
+  body, main { display: block; padding: 0; background: #fff; }
+  .sidebar, button, .actions, .summary, #notice, .hours-control, .payroll-card .card-footer, .history-list, .print-hide { display: none !important; }
+  .print-hours { display: inline; }
+  .payroll-card { border: 0; }
+  .payroll-table tr { break-inside: avoid; }
+  .table-responsive { overflow: visible; }
+}
