@@ -22,3 +22,8 @@ PocketBase는 서버 시간 기준 매일 오전 4시에 백업하며 최근 7�
 ## PocketBase API 참고
 
 v0.40.6에서 마이그레이션 콜백과 컬렉션 및 레코드 저장, 업데이트 요청 훅, 요청 본문, API 오류 및 쓰기 트랜잭션을 확인했습니다. [마이그레이션](https://pocketbase.io/docs/js-migrations/) · [이벤트 훅](https://pocketbase.io/docs/js-event-hooks/) · [요청과 오류](https://pocketbase.io/docs/js-routing/) · [레코드와 트랜잭션](https://pocketbase.io/docs/js-records/) · [로그인 식별자와 인덱스](https://pocketbase.io/docs/api-collections/)
+
+
+## 수동 배포
+
+서버 설치 후 이 저장소에서 Git Bash를 열고 `bash server/deploy.sh HOST`를 실행합니다. `HOST`는 서버 IP 또는 도메인입니다. SSH로 `root`에 로그인할 수 있어야 합니다. 스크립트는 훅과 마이그레이션을 임시 디렉터리에 받은 뒤 교체하고, `salary-server`를 재시작해 API 상태를 확인합니다.
