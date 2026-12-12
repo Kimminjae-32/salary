@@ -5,7 +5,7 @@ import {
 } from './payroll.js';
 import { loadState } from './storage.js';
 import { debounce, initialAction, isEmptyState } from './sync.js';
-import { isConfigured, startCloud, signIn, signOut, updateCloud, replaceCloud } from './cloud.js';
+import { isConfigured, startCloud, signIn, signOut, updateCloud, replaceCloud, isCloudOffline } from './cloud.js';
 
 const view = document.getElementById('view');
 const notice = document.getElementById('notice');
@@ -87,14 +87,15 @@ function commit(updater, save = () => updateCloud(updater)) {
   pending.add(operation);
   state = updater(state);
   message();
-  save().then(success => {
+  const finish = (success, errorText = '변경 사항을 저장하지 못했습니다.') => {
     if (access !== currentAccess) return;
     pending.delete(operation);
     if (!success && !denied) {
       reconcile();
-      message('변경 사항을 저장하지 못했습니다.', true);
+      message(errorText, true);
     }
-  });
+  };
+  save().then(finish, error => finish(false, error.code === 'unavailable' ? '인터넷에 연결된 뒤 불러오세요' : undefined));
   return true;
 }
 
@@ -408,7 +409,12 @@ function renderBackup() {
     if (!file) return;
     try {
       const restored = deserialize(await file.text());
-      if (access === currentAccess && window.confirm('현재 데이터를 백업 파일의 내용으로 바꿀까요?')) {
+      if (access !== currentAccess) return;
+      if (isCloudOffline()) {
+        message('인터넷에 연결된 뒤 불러오세요', true);
+        return;
+      }
+      if (window.confirm('현재 데이터를 백업 파일의 내용으로 바꿀까요?')) {
         hoursSave.flush();
         if (commit(() => restored, () => replaceCloud(restored))) render();
       }
@@ -495,6 +501,8 @@ function showGate(title, detail, action) {
 }
 
 async function logoutAccount() {
+  if (ready && (pending.size || pendingHours.size)
+      && !window.confirm('저장되지 않은 변경 사항이 있습니다. 로그아웃할까요?')) return;
   hoursSave.flush();
   try {
     await signOut();
@@ -549,15 +557,16 @@ function receiveState(cloudState, { fromCache }) {
   render();
   if (migrate) {
     const currentAccess = access;
-    replaceCloud(localState, { onlyIfMissing: true }).then(success => {
+    replaceCloud(localState, { onlyIfMissing: true }).catch(() => false).then(success => {
       if (!success && access === currentAccess && !denied) message('예전 데이터를 옮기지 못했습니다.', true);
     });
   }
 }
 
-function changeStatus(status) {
+function changeStatus(status, count = 0) {
   syncStatus.textContent = {
-    saved: '저장됨', saving: '저장 중', offline: '오프라인', denied: '', error: '동기화 오류',
+    saved: '저장됨', saving: '저장 중', offline: count ? `오프라인 · 저장 대기 ${count}건` : '오프라인',
+    denied: '', error: '동기화 오류',
   }[status];
   syncStatus.dataset.status = status;
   if (status === 'denied') {
@@ -577,6 +586,11 @@ function changeStatus(status) {
 
 logout.addEventListener('click', logoutAccount);
 window.addEventListener('hashchange', () => render());
+window.addEventListener('beforeunload', event => {
+  if (!ready || (!pending.size && !pendingHours.size)) return;
+  event.preventDefault();
+  event.returnValue = true;
+});
 document.addEventListener('visibilitychange', () => {
   if (document.hidden) hoursSave.flush();
 });

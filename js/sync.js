@@ -15,6 +15,42 @@ export function applyUpdater(latest, updater) {
   return updater(latest ?? emptyState());
 }
 
+export function createWriteQueue({ run }) {
+  const entries = [];
+  let active;
+
+  function clear() {
+    for (const entry of entries.splice(0)) entry.resolve(false);
+  }
+
+  async function replay() {
+    while (entries.length) {
+      const entry = entries[0];
+      try {
+        await run(entry.updater);
+      } catch (error) {
+        if (error.code === 'permission-denied') clear();
+        throw error;
+      }
+      if (entries[0] !== entry) return;
+      entries.shift();
+      entry.resolve(true);
+    }
+  }
+
+  return {
+    enqueue(updater) {
+      return new Promise(resolve => entries.push({ updater, resolve }));
+    },
+    drain() {
+      active ??= Promise.resolve().then(replay).finally(() => { active = undefined; });
+      return active;
+    },
+    size: () => entries.length,
+    clear,
+  };
+}
+
 export function debounce(fn, ms) {
   let timer;
   let pending;
