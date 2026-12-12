@@ -6,6 +6,8 @@ import {
 import { loadState } from './storage.js';
 import { debounce, initialAction, isEmptyState } from './sync.js';
 import { isConfigured, startCloud, signIn, signOut, updateCloud, replaceCloud, isCloudOffline } from './cloud.js';
+import { currentLedger, startLedger } from './ledger-cloud.js';
+import { createLedgerView } from './ledger-view.js';
 
 const view = document.getElementById('view');
 const notice = document.getElementById('notice');
@@ -19,7 +21,8 @@ const navigation = [...document.querySelectorAll('nav a')];
 const monthFormat = new Intl.DateTimeFormat('ko-KR', { year: 'numeric', month: 'long' });
 const dateTimeFormat = new Intl.DateTimeFormat('ko-KR', { dateStyle: 'medium', timeStyle: 'short' });
 const emptyMessage = '직원 관리에서 직원을 추가하세요';
-const routes = ['#pay', '#staff', '#history', '#backup'];
+const routes = ['#pay', '#staff', '#history', '#ledger', '#ledger/new', '#backup'];
+const ledgerView = createLedgerView({ getStore: currentLedger, notify: message });
 const months = () => Object.keys(state.months).sort().reverse();
 
 let state = emptyState();
@@ -446,16 +449,28 @@ function downloadBackup(data, prefix) {
 }
 
 function render(preserveHours = false) {
-  if (!ready || denied) return;
+  if (!user || denied) return;
+  const route = routes.includes(location.hash) ? location.hash : '#pay';
+  const ledgerRoute = route.startsWith('#ledger');
+  if (!ledgerRoute && !ready) {
+    showGate('급여 데이터를 불러오는 중입니다.', user.email, button('로그아웃', logoutAccount));
+    return;
+  }
+  sidebar.hidden = view.hidden = false;
+  gate.hidden = true;
   const focused = document.activeElement;
   const editingHours = preserveHours && focused.matches('.hours-input') ? focused : null;
-  view.replaceChildren();
-  message();
-  const route = routes.includes(location.hash) ? location.hash : '#pay';
   navigation.forEach(link => {
-    if (link.hash === route) link.setAttribute('aria-current', 'page');
+    if (link.hash === (ledgerRoute ? '#ledger' : route)) link.setAttribute('aria-current', 'page');
     else link.removeAttribute('aria-current');
   });
+  if (ledgerRoute) {
+    ledgerView.render(view, { openNew: route === '#ledger/new' });
+    return;
+  }
+  ledgerView.closeDialog();
+  view.replaceChildren();
+  message();
   recent.replaceChildren();
   if (months().length) {
     recent.append(element('p', '', '확정된 달'));
@@ -490,6 +505,7 @@ function render(preserveHours = false) {
 }
 
 function showGate(title, detail, action) {
+  ledgerView.closeDialog();
   sidebar.hidden = true;
   view.hidden = true;
   view.replaceChildren();
@@ -523,7 +539,7 @@ function changeUser(nextUser) {
   user = nextUser;
   accountEmail.textContent = user?.email ?? '';
   if (user) {
-    showGate('급여 데이터를 불러오는 중입니다.', user.email, button('로그아웃', logoutAccount));
+    render();
     return;
   }
   const form = element('form', 'd-grid gap-3');
@@ -621,6 +637,9 @@ if (!isConfigured()) {
   showGate('서버 주소가 설정되지 않았습니다');
 } else {
   showGate('급여 계산기', '로그인 상태를 확인하는 중입니다.');
+  startLedger({ onChange: () => {
+    if (location.hash.startsWith('#ledger')) render();
+  } });
   startCloud({ onUser: changeUser, onState: receiveState, onStatus: changeStatus }).catch(() => {
     showGate('급여 계산기를 열지 못했습니다.', '인터넷 연결과 서버 주소를 확인한 뒤 새로고침하세요.');
   });
