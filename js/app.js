@@ -1,13 +1,20 @@
 import {
   addEmployee, updateEmployee, setActive, setHours, draftRows, monthTotals,
   confirmMonth, unconfirmMonth, isConfirmed, serialize, deserialize, parseHours,
-  transferText, formatWon, calcPay,
+  transferText, formatWon, calcPay, emptyState,
 } from './payroll.js';
-import { loadState, saveState } from './storage.js';
+import { loadState } from './storage.js';
+import { debounce, initialAction, isEmptyState } from './sync.js';
+import { isConfigured, startCloud, signIn, signOut, updateCloud, replaceCloud } from './cloud.js';
 
 const view = document.getElementById('view');
 const notice = document.getElementById('notice');
 const recent = document.getElementById('recent-months');
+const sidebar = document.querySelector('.sidebar');
+const gate = document.getElementById('account-gate');
+const accountEmail = document.getElementById('account-email');
+const syncStatus = document.getElementById('sync-status');
+const logout = document.getElementById('logout');
 const navigation = [...document.querySelectorAll('nav a')];
 const monthFormat = new Intl.DateTimeFormat('ko-KR', { year: 'numeric', month: 'long' });
 const dateTimeFormat = new Intl.DateTimeFormat('ko-KR', { dateStyle: 'medium', timeStyle: 'short' });
@@ -15,11 +22,20 @@ const emptyMessage = '직원 관리에서 직원을 추가하세요';
 const routes = ['#pay', '#staff', '#history', '#backup'];
 const months = () => Object.keys(state.months).sort().reverse();
 
-const loaded = loadState();
-let state = loaded.state;
-const recoveryWarning = loaded.recovered
-  ? '저장된 데이터를 읽지 못해 빈 상태로 시작했습니다. 원본은 브라우저에 따로 보관했습니다.'
-  : '';
+let state = emptyState();
+let serverState = state;
+let localState;
+let user;
+let ready = false;
+let denied = false;
+let access = 0;
+let pending = new Set();
+let pendingHours = new Map();
+const hoursSave = debounce(() => {
+  const updates = [...pendingHours.values()];
+  pendingHours.clear();
+  if (updates.length) commit(latest => updates.reduce((next, update) => update(next), latest));
+}, 500);
 let selectedMonth = localDate().slice(0, 7);
 let historyMonth;
 let editingEmployee;
@@ -51,25 +67,35 @@ function button(text, onClick, className = 'btn-outline-secondary') {
 }
 
 function message(text = '', error = false) {
-  if (!text && recoveryWarning) {
-    text = recoveryWarning;
-    error = true;
-  }
   notice.hidden = !text;
   notice.className = `mt-3 ${error ? 'text-danger' : 'text-success'}`;
   notice.textContent = text;
 }
 
-function commit(next) {
-  try {
-    saveState(next);
-    state = next;
-    message();
-    return true;
-  } catch {
-    message('브라우저에 저장하지 못했습니다. 저장 공간과 브라우저 설정을 확인하세요.', true);
-    return false;
-  }
+function reconcile() {
+  const next = [...pending, ...pendingHours.values()]
+    .reduce((latest, update) => update(latest), serverState);
+  if (serialize(state) === serialize(next)) return;
+  state = next;
+  render(true);
+}
+
+function commit(updater, save = () => updateCloud(updater)) {
+  if (!ready || denied) return false;
+  const currentAccess = access;
+  const operation = latest => updater(latest);
+  pending.add(operation);
+  state = updater(state);
+  message();
+  save().then(success => {
+    if (access !== currentAccess) return;
+    pending.delete(operation);
+    if (!success && !denied) {
+      reconcile();
+      message('변경 사항을 저장하지 못했습니다.', true);
+    }
+  });
+  return true;
 }
 
 async function copy(text, success) {
@@ -126,6 +152,7 @@ function payrollTable(rows, editHours) {
     input.type = 'text';
     input.inputMode = 'decimal';
     input.value = String(row.hours);
+    input.dataset.employeeId = row.employeeId;
     input.disabled = !editHours;
     input.setAttribute('aria-label', `${row.name} 근무시간`);
     const control = element('span', 'hours-control');
@@ -197,8 +224,11 @@ function renderPay() {
       message('잘못된 근무시간을 수정한 뒤 확정하세요.', true);
       return;
     }
-    if (window.confirm(`${monthLabel(month)} 급여를 확정할까요?`) &&
-        commit(confirmMonth(state, month, new Date().toISOString()))) render();
+    if (window.confirm(`${monthLabel(month)} 급여를 확정할까요?`)) {
+      hoursSave.flush();
+      const now = new Date().toISOString();
+      if (commit(latest => confirmMonth(latest, month, now))) render();
+    }
   }, confirmed ? 'btn-outline-secondary' : 'btn-primary');
 
   copyButton.disabled = printButton.disabled = rows.length === 0;
@@ -223,7 +253,11 @@ function renderPay() {
     return;
   }
   const table = payrollTable(rows, confirmed ? null : (id, hours) => {
-    if (!commit(setHours(state, month, id, hours))) return false;
+    const update = latest => latest.employees.some(employee => employee.id === id)
+      ? setHours(latest, month, id, hours) : latest;
+    pendingHours.set(JSON.stringify([month, id]), update);
+    state = update(state);
+    hoursSave.call();
     updateTotals();
     return true;
   });
@@ -234,7 +268,7 @@ function renderPay() {
 
 function reopenMonth(month) {
   if (window.confirm(`${monthLabel(month)} 급여 확정을 취소할까요?`) &&
-      commit(unconfirmMonth(state, month))) {
+      commit(latest => unconfirmMonth(latest, month))) {
     selectedMonth = month;
     if (location.hash === '#pay') render();
     else location.hash = '#pay';
@@ -268,7 +302,8 @@ function renderStaff(focusForm = false) {
         renderStaff(true);
       }), button(active ? '퇴사 처리' : '복직', () => {
         if (active && !window.confirm(`${staff.name} 직원을 퇴사 처리할까요?`)) return;
-        if (commit(setActive(state, staff.id, !active))) render();
+        hoursSave.flush();
+        if (commit(latest => setActive(latest, staff.id, !active))) render();
       }));
       item.append(info, actions);
       list.append(item);
@@ -309,7 +344,13 @@ function renderStaff(focusForm = false) {
       message('이름과 양의 정수 시급을 입력하세요.', true);
       return;
     }
-    if (commit(employee ? updateEmployee(state, employee.id, values) : addEmployee(state, values))) {
+    hoursSave.flush();
+    const added = employee ? null : addEmployee(emptyState(), values).employees[0];
+    const update = employee
+      ? latest => updateEmployee(latest, employee.id, values)
+      : latest => latest.employees.some(({ id }) => id === added.id) ? latest
+        : { ...latest, employees: [...latest.employees, added] };
+    if (commit(update)) {
       editingEmployee = undefined;
       render();
       message(employee ? '직원 정보를 수정했습니다.' : '직원을 등록했습니다.');
@@ -362,13 +403,14 @@ function renderBackup() {
   input.id = 'backup-file';
   label.htmlFor = input.id;
   input.addEventListener('change', async () => {
+    const currentAccess = access;
     const [file] = input.files;
     if (!file) return;
     try {
       const restored = deserialize(await file.text());
-      if (window.confirm('현재 데이터를 백업 파일의 내용으로 바꿀까요?') && commit(restored)) {
-        render();
-        message('백업을 불러왔습니다.');
+      if (access === currentAccess && window.confirm('현재 데이터를 백업 파일의 내용으로 바꿀까요?')) {
+        hoursSave.flush();
+        if (commit(() => restored, () => replaceCloud(restored))) render();
       }
     } catch {
       message('잘못된 백업 파일입니다', true);
@@ -377,20 +419,29 @@ function renderBackup() {
     }
   });
 
-  body.append(element('p', '', '급여 데이터는 이 브라우저에 저장됩니다. 백업 파일을 내려받아 보관하거나 다른 기기에서 불러올 수 있습니다.'),
-    button('백업 내보내기', () => {
-      const url = URL.createObjectURL(new Blob([serialize(state)], { type: 'application/json' }));
-      const link = element('a');
-      link.href = url;
-      link.download = `급여백업-${localDate()}.json`;
-      link.click();
-      setTimeout(() => URL.revokeObjectURL(url), 1000);
-    }, 'btn-primary mb-3'), label, input);
+  body.append(element('p', '', '백업 파일을 내려받아 보관할 수 있습니다. 백업을 불러오면 클라우드의 급여 데이터가 바뀝니다.'),
+    button('백업 내보내기', () => downloadBackup(state, '급여백업'), 'btn-primary mb-3'), label, input);
+  if (localState && !isEmptyState(localState)) {
+    body.append(button('이 기기에 남은 예전 데이터 내보내기',
+      () => downloadBackup(localState, '예전-급여백업'), 'btn-outline-secondary mt-3'));
+  }
   card.append(body);
   view.append(heading('백업 / 불러오기'), card);
 }
 
-function render() {
+function downloadBackup(data, prefix) {
+  const url = URL.createObjectURL(new Blob([serialize(data)], { type: 'application/json' }));
+  const link = element('a');
+  link.href = url;
+  link.download = `${prefix}-${localDate()}.json`;
+  link.click();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+function render(preserveHours = false) {
+  if (!ready || denied) return;
+  const focused = document.activeElement;
+  const editingHours = preserveHours && focused.matches('.hours-input') ? focused : null;
   view.replaceChildren();
   message();
   const route = routes.includes(location.hash) ? location.hash : '#pay';
@@ -417,7 +468,124 @@ function render() {
   else if (route === '#history') renderHistory();
   else if (route === '#backup') renderBackup();
   else renderPay();
+
+  if (!editingHours) return;
+  const nextInput = [...view.querySelectorAll('.hours-input:not(:disabled)')]
+    .find(input => input.dataset.employeeId === editingHours.dataset.employeeId);
+  if (!nextInput) return;
+  nextInput.value = editingHours.value;
+  nextInput.classList.toggle('is-invalid', editingHours.classList.contains('is-invalid'));
+  if (editingHours.hasAttribute('aria-invalid')) {
+    nextInput.setAttribute('aria-invalid', editingHours.getAttribute('aria-invalid'));
+  }
+  nextInput.focus({ preventScroll: true });
+  nextInput.setSelectionRange(editingHours.selectionStart, editingHours.selectionEnd, editingHours.selectionDirection);
 }
 
-window.addEventListener('hashchange', render);
-render();
+function showGate(title, detail, action) {
+  sidebar.hidden = true;
+  view.hidden = true;
+  view.replaceChildren();
+  recent.replaceChildren();
+  gate.hidden = false;
+  gate.replaceChildren(element('h1', 'h2', title));
+  if (detail) gate.append(element('p', 'text-secondary', detail));
+  if (action) gate.append(action);
+  message();
+}
+
+async function logoutAccount() {
+  hoursSave.flush();
+  try {
+    await signOut();
+  } catch {
+    message('로그아웃하지 못했습니다. 다시 시도하세요.', true);
+  }
+}
+
+function changeUser(nextUser) {
+  access += 1;
+  ready = denied = false;
+  hoursSave.cancel();
+  pendingHours.clear();
+  pending = new Set();
+  state = serverState = emptyState();
+  editingEmployee = historyMonth = undefined;
+  user = nextUser;
+  accountEmail.textContent = user?.email ?? '';
+  if (user) {
+    showGate('급여 데이터를 불러오는 중입니다.', user.email, button('로그아웃', logoutAccount));
+    return;
+  }
+  const login = button('구글 계정으로 로그인', async () => {
+    login.disabled = true;
+    try {
+      await signIn();
+    } catch {
+      message('로그인하지 못했습니다. 다시 시도하세요.', true);
+    } finally {
+      login.disabled = false;
+    }
+  }, 'btn-primary');
+  showGate('급여 계산기', '', login);
+}
+
+function receiveState(cloudState, { fromCache }) {
+  if (!user || denied) return;
+  serverState = cloudState ?? emptyState();
+  if (ready) {
+    reconcile();
+    return;
+  }
+  if (fromCache) return;
+  localState = loadState().state;
+  const migrate = initialAction({ cloudState, localState }) === 'offer-migrate'
+    && window.confirm('이 기기의 급여 데이터를 클라우드로 옮길까요?');
+  ready = true;
+  state = serverState;
+  sidebar.hidden = view.hidden = false;
+  gate.hidden = true;
+  gate.replaceChildren();
+  render();
+  if (migrate) {
+    const currentAccess = access;
+    replaceCloud(localState, { onlyIfMissing: true }).then(success => {
+      if (!success && access === currentAccess && !denied) message('예전 데이터를 옮기지 못했습니다.', true);
+    });
+  }
+}
+
+function changeStatus(status) {
+  syncStatus.textContent = {
+    saved: '저장됨', saving: '저장 중', offline: '오프라인', denied: '', error: '동기화 오류',
+  }[status];
+  syncStatus.dataset.status = status;
+  if (status === 'denied') {
+    ready = false;
+    denied = true;
+    hoursSave.cancel();
+    pendingHours.clear();
+    pending.clear();
+    state = serverState = emptyState();
+    showGate('허용되지 않은 계정입니다', user?.email, button('로그아웃', logoutAccount));
+  } else if (status === 'error') {
+    message('클라우드에 연결하지 못했습니다. 인터넷 연결을 확인하세요.', true);
+  } else if (status === 'offline' && user && !ready) {
+    message('오프라인 상태입니다. 인터넷에 연결하면 계정 권한을 확인합니다.', true);
+  }
+}
+
+logout.addEventListener('click', logoutAccount);
+window.addEventListener('hashchange', () => render());
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) hoursSave.flush();
+});
+
+if (!isConfigured()) {
+  showGate('Firebase 설정이 필요합니다');
+} else {
+  showGate('급여 계산기', '로그인 상태를 확인하는 중입니다.');
+  startCloud({ onUser: changeUser, onState: receiveState, onStatus: changeStatus }).catch(() => {
+    showGate('급여 계산기를 열지 못했습니다.', '인터넷 연결과 Firebase 설정을 확인한 뒤 새로고침하세요.');
+  });
+}

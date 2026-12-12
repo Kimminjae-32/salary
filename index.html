@@ -10,7 +10,7 @@
   <script type="module" src="./js/app.js"></script>
 </head>
 <body>
-  <aside class="sidebar">
+  <aside class="sidebar" hidden>
     <div class="brand">급여 계산기</div>
     <nav aria-label="급여 계산기 메뉴">
       <a href="#pay">이번 달 급여</a>
@@ -19,9 +19,15 @@
       <a href="#backup">백업 / 불러오기</a>
     </nav>
     <div id="recent-months"></div>
+    <div class="account">
+      <div id="account-email"></div>
+      <span id="sync-status" class="badge" role="status"></span>
+      <button id="logout" type="button" class="btn btn-sm btn-outline-secondary">로그아웃</button>
+    </div>
   </aside>
   <main>
-    <div id="view"></div>
+    <section id="account-gate" class="card card-body account-gate"></section>
+    <div id="view" hidden></div>
     <p id="notice" role="status" class="mt-3" hidden></p>
   </main>
 </body>
