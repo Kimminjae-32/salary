@@ -6,7 +6,8 @@ import {
 import { loadState } from './storage.js';
 import { debounce, initialAction, isEmptyState } from './sync.js';
 import { isConfigured, startCloud, signIn, signOut, updateCloud, replaceCloud, isCloudOffline } from './cloud.js';
-import { currentLedger, startLedger } from './ledger-cloud.js';
+import { serializeLedger, parseLedger } from './ledger.js';
+import { currentLedger, clearLedger, startLedger } from './ledger-cloud.js';
 import { createLedgerView } from './ledger-view.js';
 
 const view = document.getElementById('view');
@@ -22,7 +23,16 @@ const monthFormat = new Intl.DateTimeFormat('ko-KR', { year: 'numeric', month: '
 const dateTimeFormat = new Intl.DateTimeFormat('ko-KR', { dateStyle: 'medium', timeStyle: 'short' });
 const emptyMessage = '직원 관리에서 직원을 추가하세요';
 const routes = ['#pay', '#staff', '#history', '#ledger', '#ledger/new', '#backup'];
-const ledgerView = createLedgerView({ getStore: currentLedger, notify: message });
+const lastRouteKey = 'salary-last-route';
+const ledgerView = createLedgerView({
+  getStore: currentLedger,
+  notify: message,
+  onDialogClose() {
+    if (location.hash !== '#ledger/new') return;
+    history.replaceState(null, '', '#ledger');
+    render();
+  },
+});
 const months = () => Object.keys(state.months).sort().reverse();
 
 let state = emptyState();
@@ -437,10 +447,79 @@ function renderBackup() {
   }
   card.append(body);
   view.append(heading('백업 / 불러오기'), card);
+  renderLedgerBackup();
+}
+
+function renderLedgerBackup() {
+  const card = element('section', 'card mt-3');
+  const body = element('div', 'card-body');
+  const exportButton = button('가계부 내보내기', () => {
+    const store = currentLedger();
+    if (store) downloadJson(serializeLedger(store.snapshot()), 'ledger');
+  }, 'btn-primary mb-3');
+  exportButton.id = 'ledger-backup-export';
+  const input = element('input', 'form-control backup-picker');
+  input.id = 'ledger-backup-file';
+  input.type = 'file';
+  input.accept = '.json,application/json';
+  const label = element('label', 'form-label', '가계부 불러오기');
+  label.htmlFor = input.id;
+  const note = element('p', 'small text-secondary');
+  note.id = 'ledger-backup-note';
+  input.addEventListener('change', async () => {
+    const store = currentLedger();
+    const currentAccess = access;
+    const [file] = input.files;
+    input.value = '';
+    if (!store || !file) return;
+    const sameSession = () => access === currentAccess && store === currentLedger();
+    const offline = () => !store.snapshot().online || navigator.onLine === false;
+    const offlineMessage = '인터넷에 연결된 상태에서 불러오세요.';
+    let restored;
+    try {
+      restored = parseLedger(await file.text());
+    } catch {
+      if (sameSession()) message('잘못된 가계부 백업 파일입니다', true);
+      return;
+    }
+    if (!sameSession()) return;
+    if (offline()) {
+      message(offlineMessage, true);
+      return;
+    }
+    if (!window.confirm('서버의 가계부를 이 파일 내용으로 바꿀까요? 파일에 없는 지출은 삭제됩니다.')) return;
+    try {
+      const success = await store.replaceAll(restored);
+      if (!sameSession()) return;
+      if (success) message('가계부를 불러왔습니다.');
+      else message(offline() ? offlineMessage : '가계부를 불러오지 못했습니다.', true);
+    } catch {
+      if (sameSession()) message('가계부를 불러오지 못했습니다.', true);
+    }
+  });
+  body.append(element('h2', 'h3', '가계부'), note, exportButton, label, input);
+  card.append(body);
+  view.append(card);
+  updateLedgerBackup();
+}
+
+function updateLedgerBackup() {
+  const exportButton = view.querySelector('#ledger-backup-export');
+  if (!exportButton) return;
+  const store = currentLedger();
+  exportButton.disabled = view.querySelector('#ledger-backup-file').disabled = !store;
+  const note = view.querySelector('#ledger-backup-note');
+  note.textContent = !store ? '가계부를 불러오는 중입니다.'
+    : store.snapshot().pendingCount ? '올라가지 않은 지출도 포함됩니다' : '';
+  note.hidden = !note.textContent;
 }
 
 function downloadBackup(data, prefix) {
-  const url = URL.createObjectURL(new Blob([serialize(data)], { type: 'application/json' }));
+  downloadJson(serialize(data), prefix);
+}
+
+function downloadJson(json, prefix) {
+  const url = URL.createObjectURL(new Blob([json], { type: 'application/json' }));
   const link = element('a');
   link.href = url;
   link.download = `${prefix}-${localDate()}.json`;
@@ -518,10 +597,14 @@ function showGate(title, detail, action) {
 }
 
 async function logoutAccount() {
+  const pendingCount = currentLedger()?.snapshot().pendingCount;
+  if (pendingCount
+      && !window.confirm(`서버에 올라가지 않은 지출 ${pendingCount}건이 사라집니다. 로그아웃할까요?`)) return;
   if (ready && (pending.size || pendingHours.size)
       && !window.confirm('저장되지 않은 변경 사항이 있습니다. 로그아웃할까요?')) return;
   hoursSave.flush();
   try {
+    clearLedger();
     await signOut();
   } catch {
     message('로그아웃하지 못했습니다. 다시 시도하세요.', true);
@@ -623,7 +706,17 @@ function changeStatus(status, count = 0) {
 }
 
 logout.addEventListener('click', logoutAccount);
-window.addEventListener('hashchange', () => render());
+window.addEventListener('hashchange', () => {
+  const route = location.hash;
+  if (routes.includes(route)) {
+    try {
+      localStorage.setItem(lastRouteKey, route === '#ledger/new' ? '#ledger' : route);
+    } catch {
+      // Navigation still works without local storage.
+    }
+  }
+  render();
+});
 window.addEventListener('beforeunload', event => {
   if (!ready || (!pending.size && !pendingHours.size)) return;
   event.preventDefault();
@@ -633,12 +726,22 @@ document.addEventListener('visibilitychange', () => {
   if (document.hidden) hoursSave.flush();
 });
 
+if (!location.hash) {
+  try {
+    const route = localStorage.getItem(lastRouteKey);
+    if (routes.includes(route)) location.replace(route);
+  } catch {
+    // The last route is an optional preference.
+  }
+}
+
 if (!isConfigured()) {
   showGate('서버 주소가 설정되지 않았습니다');
 } else {
   showGate('급여 계산기', '로그인 상태를 확인하는 중입니다.');
   startLedger({ onChange: () => {
     if (location.hash.startsWith('#ledger')) render();
+    else if (location.hash === '#backup') updateLedgerBackup();
   } });
   startCloud({ onUser: changeUser, onState: receiveState, onStatus: changeStatus }).catch(() => {
     showGate('급여 계산기를 열지 못했습니다.', '인터넷 연결과 서버 주소를 확인한 뒤 새로고침하세요.');

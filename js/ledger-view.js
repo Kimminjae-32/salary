@@ -107,7 +107,7 @@ function orderedCategories(categories) {
   return [...categories].sort((a, b) => a.sort - b.sort);
 }
 
-export function createLedgerView({ getStore, notify }) {
+export function createLedgerView({ getStore, notify, onDialogClose }) {
   let month = todayDate().slice(0, 7);
   let filter = null;
   let entryDialog;
@@ -136,7 +136,10 @@ export function createLedgerView({ getStore, notify }) {
   }
 
   function openEntry(store, entry) {
-    entryDialog ??= dialog('ledger-entry-title');
+    if (!entryDialog) {
+      entryDialog = dialog('ledger-entry-title');
+      entryDialog.node.addEventListener('close', () => onDialogClose?.());
+    }
     const { node, title, header } = entryDialog;
     if (node.open) return;
     title.textContent = entry ? '지출 수정' : '지출 기록';
