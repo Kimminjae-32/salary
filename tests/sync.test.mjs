@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { addEmployee, emptyState, setHours } from '../js/payroll.js';
-import { applyUpdater, createWriteQueue, debounce, initialAction, isEmptyState } from '../js/sync.js';
+import { applyUpdater, casUpdate, createWriteQueue, debounce, initialAction, isEmptyState } from '../js/sync.js';
 
 const add = state => addEmployee(state, { name: 'Alex', hourlyWage: 10000 });
 
@@ -79,4 +79,37 @@ test('permission denied clears the queue and settles every pending write', async
   await assert.rejects(queue.drain(), { code: 'permission-denied' });
   assert.equal(queue.size(), 0);
   assert.deepEqual(await Promise.all([first, second]), [false, false]);
+});
+
+test('CAS reads the latest state after each conflict and reapplies the edit', async () => {
+  const writes = [];
+  let version = 0;
+  const records = [emptyState(), add(emptyState()), add(add(emptyState()))];
+  const result = await casUpdate({
+    read: () => ({ version, state: records[version++] }),
+    write(data) {
+      writes.push(data);
+      if (writes.length < 3) throw Object.assign(new Error('Conflict'), { status: 409 });
+      return data;
+    },
+    updater: state => ({ ...state, drafts: { edited: {} } }),
+  });
+  assert.deepEqual(writes.map(write => write.version), [1, 2, 3]);
+  assert.deepEqual(result.state.employees, records[2].employees);
+  assert.deepEqual(result.state.drafts, { edited: {} });
+});
+
+test('CAS stops after five retries and propagates non-conflicts immediately', async () => {
+  for (const [status, expectedAttempts] of [[409, 6], [403, 1]]) {
+    let attempts = 0;
+    await assert.rejects(casUpdate({
+      read: () => ({ state: emptyState(), version: 0 }),
+      write() {
+        attempts += 1;
+        throw Object.assign(new Error('Rejected'), { status });
+      },
+      updater: add,
+    }), { status });
+    assert.equal(attempts, expectedAttempts);
+  }
 });

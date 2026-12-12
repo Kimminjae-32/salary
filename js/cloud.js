@@ -1,203 +1,284 @@
-import { firebaseConfig } from './firebase-config.js';
-import { applyUpdater, createWriteQueue } from './sync.js';
+import { serverUrl } from './server-config.js';
+import { deserialize, serialize } from './payroll.js';
+import { casUpdate, createWriteQueue } from './sync.js';
 
-let auth;
-let authSdk;
-let firestoreSdk;
-let reference;
+const recordId = 'main0000000000a';
+const sdkUrl = 'https://cdn.jsdelivr.net/npm/pocketbase@0.29.0/dist/pocketbase.es.mjs';
+const retryDelay = 3000;
+const unavailable = () => Object.assign(new Error('Cloud unavailable'), { code: 'unavailable' });
+let account;
 let session;
-let reportStatus;
+let callbacks;
 
 export function isConfigured() {
-  return Boolean(firebaseConfig.apiKey.trim());
+  return Boolean(serverUrl.trim());
 }
 
-export async function startCloud({ onUser, onState, onStatus }) {
-  const [{ initializeApp }, authentication, firestore] = await Promise.all([
-    import('https://www.gstatic.com/firebasejs/13.5.0/firebase-app.js'),
-    import('https://www.gstatic.com/firebasejs/13.5.0/firebase-auth.js'),
-    import('https://www.gstatic.com/firebasejs/13.5.0/firebase-firestore.js'),
-  ]);
-  authSdk = authentication;
-  firestoreSdk = firestore;
-  const app = initializeApp(firebaseConfig);
-  auth = authSdk.getAuth(app);
-  const database = firestoreSdk.initializeFirestore(app, {
-    localCache: firestoreSdk.persistentLocalCache({
-      tabManager: firestoreSdk.persistentMultipleTabManager(),
-    }),
-  });
-  reference = firestoreSdk.doc(database, 'payroll', 'main');
-  reportStatus = onStatus;
-  let unsubscribe;
-
-  authSdk.onAuthStateChanged(auth, user => {
-    unsubscribe?.();
-    if (session) {
-      clearTimeout(session.retry);
-      session.queue.clear();
+export async function startCloud(handlers) {
+  callbacks = handlers;
+  const { default: PocketBase, BaseAuthStore } = await import(sdkUrl);
+  account = new PocketBase(serverUrl);
+  account.authStore.onChange((token, record) => {
+    if (session && session.id === record?.id && session.token === token) return;
+    const previous = session;
+    session = null;
+    if (previous) {
+      previous.queue.clear();
+      clearTimeout(previous.retry);
+      clearTimeout(previous.expiry);
+      previous.controller.abort();
+      previous.client.realtime.unsubscribe().catch(() => {});
+      removeCache(previous);
     }
-    const current = user && { user, allowed: false, metadata: null, denied: false };
-    if (current) current.queue = createWriteQueue({ run: updater => transact(current, updater) });
+    if (!record || !account.authStore.isValid) {
+      if (token) return account.authStore.clear();
+      callbacks.onUser(null);
+      callbacks.onStatus('signed-out');
+      return;
+    }
+
+    const authStore = new BaseAuthStore();
+    authStore.save(token, record);
+    const client = new PocketBase(serverUrl, authStore);
+    client.autoCancellation(false);
+    const current = {
+      id: record.id, token, client, records: client.collection('payroll'),
+      cacheKey: `salary-pocketbase:${serverUrl}:${record.id}`,
+      version: -1, connected: false, ready: false, controller: new AbortController(),
+    };
+    current.queue = createWriteQueue({ run: updater => transact(current, updater) });
     session = current;
-    onUser(user);
-    if (!current) return;
-    updateStatus(current);
-    unsubscribe = firestoreSdk.onSnapshot(reference, { includeMetadataChanges: true }, snapshot => {
-      if (session !== current || current.denied) return;
-      current.metadata = snapshot.metadata;
-      // Firestore's received-document cache can be shared across users.
-      if (!snapshot.metadata.fromCache) current.allowed = true;
-      updateStatus(current);
-      if (!current.allowed) return;
-      const state = snapshot.exists() ? snapshot.data().state : null;
-      onState(state, { fromCache: snapshot.metadata.fromCache });
-      if (!snapshot.metadata.fromCache) drain(current);
-    }, error => handleError(current, error));
-  }, () => onStatus('error'));
+    callbacks.onUser({ email: record.email });
+    try {
+      const cached = JSON.parse(localStorage.getItem(current.cacheKey));
+      if (cached && Number.isSafeInteger(cached.version) && cached.version >= 0) {
+        const state = deserialize(serialize(cached.state));
+        current.version = cached.version;
+        current.ready = true;
+        callbacks.onState(state, { fromCache: true, version: cached.version });
+      }
+    } catch {
+      // A missing or unreadable cache can be replaced by the next server response.
+    }
+    checkExpiry(current);
+    recover(current);
+  }, true);
 
-  window.addEventListener('offline', () => updateStatus(session));
-  window.addEventListener('online', () => {
-    updateStatus(session);
-    drain(session);
-  });
-  authSdk.getRedirectResult(auth).catch(() => onStatus('error'));
+  window.addEventListener('online', () => recover(session));
+  window.addEventListener('offline', () => markOffline(session));
 }
 
-function isOffline(current) {
-  return !navigator.onLine || current.metadata?.fromCache === true;
-}
-
-export function isCloudOffline() {
-  return !session?.allowed || isOffline(session) || Boolean(session.retry);
-}
-
-function updateStatus(current) {
-  if (!current || session !== current || current.denied) return;
-  const count = current.queue.size();
-  if (count || isOffline(current)) reportStatus('offline', count);
-  else if (!current.allowed || current.replacement || current.metadata?.hasPendingWrites) reportStatus('saving');
-  else reportStatus('saved');
-}
-
-function handleError(current, error) {
+function checkExpiry(current) {
   if (session !== current) return;
-  if (error.code === 'permission-denied') {
-    current.allowed = false;
-    current.denied = true;
-    clearTimeout(current.retry);
-    current.queue.clear();
-    reportStatus('denied');
-  } else {
-    reportStatus('error', current.queue.size());
+  if (!current.client.authStore.isValid) {
+    account.authStore.clear();
+    return;
   }
+  current.expiry = setTimeout(() => checkExpiry(current), 3000);
 }
 
-export async function signIn() {
-  const provider = new authSdk.GoogleAuthProvider();
+export async function signIn(identity, password) {
   try {
-    await authSdk.signInWithPopup(auth, provider);
+    await account.collection('users').authWithPassword(identity, password);
   } catch (error) {
-    if (!['auth/popup-blocked', 'auth/operation-not-supported-in-this-environment'].includes(error.code)) throw error;
-    await authSdk.signInWithRedirect(auth, provider);
+    throw new Error(error.status
+      ? '아이디와 비밀번호를 확인한 뒤 다시 시도하세요.'
+      : '서버에 연결하지 못했습니다. 인터넷 연결을 확인하세요.');
   }
 }
 
 export async function signOut() {
-  await authSdk.signOut(auth);
+  account.authStore.clear();
 }
 
-function documentData(current, state) {
-  return { state, updatedAt: firestoreSdk.serverTimestamp(), updatedBy: current.user.email };
+function removeCache(current) {
+  try {
+    localStorage.removeItem(current.cacheKey);
+  } catch {
+    // Storage may be unavailable.
+  }
 }
 
-const unavailable = () => Object.assign(new Error('Cloud unavailable'), { code: 'unavailable' });
+function publish(current, record) {
+  if (session !== current || record.version < current.version) return;
+  current.version = record.version;
+  current.ready = true;
+  try {
+    localStorage.setItem(current.cacheKey, JSON.stringify({ state: record.state, version: record.version }));
+  } catch {
+    // Synchronization can continue without a local cache.
+  }
+  callbacks.onState(record.state, { fromCache: false, version: record.version });
+}
+
+export function isCloudOffline() {
+  return !session?.connected || !navigator.onLine;
+}
+
+function status(current) {
+  if (!current || session !== current) return;
+  const count = current.queue.size();
+  if (!current.connected || !navigator.onLine) callbacks.onStatus('offline', count);
+  else if (count || current.replacement) callbacks.onStatus('saving');
+  else callbacks.onStatus('saved');
+}
 
 function checkSession(current) {
-  if (session !== current || !current.allowed) throw new Error('Session changed');
+  if (session !== current) throw new Error('Session changed');
+  if (!current.client.authStore.isValid) {
+    account.authStore.clear();
+    throw new Error('Session expired');
+  }
+  if (!navigator.onLine) throw unavailable();
+}
+
+async function request(current, run) {
+  checkSession(current);
+  try {
+    const signal = AbortSignal.any([current.controller.signal, AbortSignal.timeout(5000)]);
+    return await run(signal);
+  } catch (error) {
+    if (!error.status || error.status >= 500) throw unavailable();
+    if (session === current && [401, 403, 404].includes(error.status)) {
+      if (error.status === 404) {
+        // PocketBase also returns 404 when a record rule rejects an invalid token.
+        try {
+          await current.client.collection('users').authRefresh();
+          // A valid token with a missing record is a separate server error.
+        } catch (authError) {
+          if (!authError.status || authError.status >= 500) throw unavailable();
+          if (session === current) account.authStore.clear();
+        }
+      } else {
+        account.authStore.clear();
+      }
+    }
+    throw error;
+  }
+}
+
+const read = current => request(current, signal => current.records.getOne(recordId, { signal }));
+const write = (current, data) => request(current, signal => current.records.update(recordId, data, { signal }));
+
+function markOffline(current) {
+  if (!current || session !== current) return;
+  current.connected = false;
+  status(current);
+  current.retry ??= setTimeout(() => recover(current), retryDelay);
+}
+
+async function recover(current) {
+  if (!current || session !== current || current.recovering) return;
+  clearTimeout(current.retry);
+  current.retry = undefined;
+  current.recovering = true;
+  try {
+    const latest = await read(current);
+    if (session !== current) return;
+    current.connected = true;
+    publish(current, latest);
+    if (!current.subscribing && !current.client.realtime.isConnected) connectRealtime(current);
+    status(current);
+    drain(current);
+  } catch (error) {
+    if (session !== current) return;
+    if (error.code !== 'unavailable') callbacks.onStatus('error');
+    else markOffline(current);
+  } finally {
+    current.recovering = false;
+  }
+}
+
+async function connectRealtime(current) {
+  current.subscribing = true;
+  const realtime = current.client.realtime;
+  try {
+    realtime.onDisconnect = undefined;
+    await realtime.unsubscribe();
+    if (session !== current) return;
+    realtime.onDisconnect = () => markOffline(current);
+    await Promise.all([
+      realtime.subscribe('PB_CONNECT', () => recover(current)),
+      current.records.subscribe(recordId, event => {
+        if (event.action === 'update') publish(current, event.record);
+      }),
+    ]);
+  } catch {
+    markOffline(current);
+  } finally {
+    current.subscribing = false;
+  }
 }
 
 async function transact(current, updater) {
   if (current.replacement) await current.replacement.catch(() => {});
-  checkSession(current);
-  if (isOffline(current)) throw unavailable();
-  await firestoreSdk.runTransaction(reference.firestore, async transaction => {
-    checkSession(current);
-    const snapshot = await transaction.get(reference);
-    checkSession(current);
-    const latest = snapshot.exists() ? snapshot.data().state : null;
-    transaction.set(reference, documentData(current, applyUpdater(latest, updater)));
+  const record = await casUpdate({
+    read: () => read(current),
+    write: data => write(current, data),
+    updater,
   });
+  publish(current, record);
 }
 
 async function drain(current) {
-  if (!current?.allowed || session !== current || isOffline(current) || current.draining || !current.queue.size()) return;
-  clearTimeout(current.retry);
-  current.retry = undefined;
+  if (!current || session !== current || !current.connected || current.draining || !current.queue.size()) return;
   current.draining = true;
-  let completed = false;
   try {
     await current.queue.drain();
-    completed = true;
   } catch (error) {
-    if (session !== current || !current.allowed) return;
-    if (error.code === 'unavailable') {
-      if (!isOffline(current)) current.retry = setTimeout(() => drain(current), 3000);
-      updateStatus(current);
-    } else {
-      handleError(current, error);
+    if (session !== current) return;
+    if (error.code === 'unavailable') markOffline(current);
+    else {
+      current.queue.clear();
+      callbacks.onStatus('error');
+      return;
     }
   } finally {
     current.draining = false;
-    if (completed) {
-      updateStatus(current);
-      if (current.queue.size()) drain(current);
-    }
   }
+  status(current);
+  if (current.connected && current.queue.size()) drain(current);
 }
 
 export async function updateCloud(updater) {
   const current = session;
-  if (!current?.allowed) return false;
+  if (!current?.ready) return false;
   const confirmation = current.queue.enqueue(updater);
-  updateStatus(current);
-  if (!current.retry) drain(current);
-  const success = await confirmation;
-  updateStatus(current);
-  return success;
+  status(current);
+  drain(current);
+  return confirmation;
 }
 
 export async function replaceCloud(state, { onlyIfMissing = false } = {}) {
   const current = session;
-  if (!current?.allowed) return false;
+  if (!current?.ready) return false;
   if (isCloudOffline()) throw unavailable();
-  try {
-    if (current.queue.size()) await current.queue.drain();
-    if (current.replacement) await current.replacement;
-    checkSession(current);
-    if (isCloudOffline()) throw unavailable();
+  if (current.queue.size()) await current.queue.drain();
+  if (current.replacement) await current.replacement;
+  checkSession(current);
+  current.replacement = (async () => {
     if (onlyIfMissing) {
-      // Migration must not replace a document another device just created.
-      current.replacement = firestoreSdk.runTransaction(reference.firestore, async transaction => {
-        checkSession(current);
-        const snapshot = await transaction.get(reference);
-        checkSession(current);
-        if (!snapshot.exists()) transaction.set(reference, documentData(current, state));
-      });
-    } else {
-      current.replacement = firestoreSdk.setDoc(reference, documentData(current, state));
+      const latest = await read(current);
+      if (latest.version !== 0) {
+        publish(current, latest);
+        return false;
+      }
     }
-    updateStatus(current);
-    try {
-      await current.replacement;
-      return session === current && current.allowed;
-    } finally {
-      current.replacement = undefined;
-      updateStatus(current);
-    }
+    const record = await write(current, onlyIfMissing ? { state, version: 1 } : { state, force: true });
+    publish(current, record);
+    return session === current;
+  })();
+  status(current);
+  try {
+    return await current.replacement;
   } catch (error) {
-    if (error.code === 'unavailable') throw error;
-    handleError(current, error);
+    if (error.code === 'unavailable') {
+      markOffline(current);
+      throw error;
+    }
     return false;
+  } finally {
+    current.replacement = undefined;
+    status(current);
   }
 }

@@ -76,3 +76,15 @@ export function debounce(fn, ms) {
     cancel,
   };
 }
+
+
+export async function casUpdate({ read, write, updater, maxRetries = 5 }) {
+  for (let retries = 0; ; retries += 1) {
+    const latest = await read();
+    try {
+      return await write({ state: applyUpdater(latest.state, updater), version: latest.version + 1 });
+    } catch (error) {
+      if (error.status !== 409 || retries >= maxRetries) throw error;
+    }
+  }
+}

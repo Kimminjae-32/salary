@@ -28,6 +28,7 @@ let localState;
 let user;
 let ready = false;
 let denied = false;
+let checkedMigration = false;
 let access = 0;
 let pending = new Set();
 let pendingHours = new Map();
@@ -90,8 +91,8 @@ function commit(updater, save = () => updateCloud(updater)) {
   const finish = (success, errorText = '변경 사항을 저장하지 못했습니다.') => {
     if (access !== currentAccess) return;
     pending.delete(operation);
+    if (!denied) reconcile();
     if (!success && !denied) {
-      reconcile();
       message(errorText, true);
     }
   };
@@ -513,7 +514,7 @@ async function logoutAccount() {
 
 function changeUser(nextUser) {
   access += 1;
-  ready = denied = false;
+  ready = denied = checkedMigration = false;
   hoursSave.cancel();
   pendingHours.clear();
   pending = new Set();
@@ -525,48 +526,69 @@ function changeUser(nextUser) {
     showGate('급여 데이터를 불러오는 중입니다.', user.email, button('로그아웃', logoutAccount));
     return;
   }
-  const login = button('구글 계정으로 로그인', async () => {
+  const form = element('form', 'd-grid gap-3');
+  const fields = [
+    ['아이디', 'text', 'username'],
+    ['비밀번호', 'password', 'current-password'],
+  ];
+  const inputs = fields.map(([label, type, autocomplete]) => {
+    const field = element('label', 'form-label');
+    const input = element('input', 'form-control');
+    field.textContent = label;
+    input.type = type;
+    input.autocomplete = autocomplete;
+    input.required = true;
+    field.append(input);
+    form.append(field);
+    return input;
+  });
+  const [identity, password] = inputs;
+  const login = element('button', 'btn btn-primary', '로그인');
+  login.type = 'submit';
+  form.append(login);
+  form.addEventListener('submit', async event => {
+    event.preventDefault();
     login.disabled = true;
     try {
-      await signIn();
-    } catch {
-      message('로그인하지 못했습니다. 다시 시도하세요.', true);
+      await signIn(identity.value.trim(), password.value);
+    } catch (error) {
+      message(error.message, true);
     } finally {
+      password.value = '';
       login.disabled = false;
     }
-  }, 'btn-primary');
-  showGate('급여 계산기', '', login);
+  });
+  showGate('급여 계산기', '', form);
 }
 
-function receiveState(cloudState, { fromCache }) {
+function receiveState(cloudState, { fromCache, version }) {
   if (!user || denied) return;
   serverState = cloudState ?? emptyState();
   if (ready) {
     reconcile();
-    return;
+  } else {
+    localState = loadState().state;
+    ready = true;
+    state = serverState;
+    sidebar.hidden = view.hidden = false;
+    gate.hidden = true;
+    gate.replaceChildren();
+    render();
   }
-  if (fromCache) return;
-  localState = loadState().state;
-  const migrate = initialAction({ cloudState, localState }) === 'offer-migrate'
-    && window.confirm('이 기기의 급여 데이터를 클라우드로 옮길까요?');
-  ready = true;
-  state = serverState;
-  sidebar.hidden = view.hidden = false;
-  gate.hidden = true;
-  gate.replaceChildren();
-  render();
-  if (migrate) {
-    const currentAccess = access;
-    replaceCloud(localState, { onlyIfMissing: true }).catch(() => false).then(success => {
-      if (!success && access === currentAccess && !denied) message('예전 데이터를 옮기지 못했습니다.', true);
-    });
-  }
+  if (fromCache || checkedMigration) return;
+  checkedMigration = true;
+  if (initialAction({ cloudState: version === 0 ? null : cloudState, localState }) !== 'offer-migrate'
+      || !window.confirm('이 기기의 급여 데이터를 클라우드로 옮길까요?')) return;
+  const currentAccess = access;
+  replaceCloud(localState, { onlyIfMissing: true }).catch(() => false).then(success => {
+    if (!success && access === currentAccess && !denied) message('예전 데이터를 옮기지 못했습니다.', true);
+  });
 }
 
 function changeStatus(status, count = 0) {
   syncStatus.textContent = {
     saved: '저장됨', saving: '저장 중', offline: count ? `오프라인 · 저장 대기 ${count}건` : '오프라인',
-    denied: '', error: '동기화 오류',
+    denied: '', 'signed-out': '', error: '동기화 오류',
   }[status];
   syncStatus.dataset.status = status;
   if (status === 'denied') {
@@ -596,10 +618,10 @@ document.addEventListener('visibilitychange', () => {
 });
 
 if (!isConfigured()) {
-  showGate('Firebase 설정이 필요합니다');
+  showGate('서버 주소가 설정되지 않았습니다');
 } else {
   showGate('급여 계산기', '로그인 상태를 확인하는 중입니다.');
   startCloud({ onUser: changeUser, onState: receiveState, onStatus: changeStatus }).catch(() => {
-    showGate('급여 계산기를 열지 못했습니다.', '인터넷 연결과 Firebase 설정을 확인한 뒤 새로고침하세요.');
+    showGate('급여 계산기를 열지 못했습니다.', '인터넷 연결과 서버 주소를 확인한 뒤 새로고침하세요.');
   });
 }
