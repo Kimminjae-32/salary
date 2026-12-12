@@ -110,7 +110,7 @@ export function deserialize(text) {
 }
 
 export function transferText(rows) {
-  return rows.map(({ holder, bank, account, pay }) => [holder, bank, account, pay].join('\t')).join('\n');
+  return rows.filter(row => row.pay > 0).map(({ holder, bank, account, pay }) => [holder, bank, account, pay].join('\t')).join('\n');
 }
 
 export function formatWon(amount) {

@@ -15,7 +15,11 @@ const emptyMessage = '직원 관리에서 직원을 추가하세요';
 const routes = ['#pay', '#staff', '#history', '#backup'];
 const months = () => Object.keys(state.months).sort().reverse();
 
-let state = loadState();
+const loaded = loadState();
+let state = loaded.state;
+const recoveryWarning = loaded.recovered
+  ? '저장된 데이터를 읽지 못해 빈 상태로 시작했습니다. 원본은 브라우저에 따로 보관했습니다.'
+  : '';
 let selectedMonth = localDate().slice(0, 7);
 let historyMonth;
 let editingEmployee;
@@ -47,6 +51,10 @@ function button(text, onClick, className = 'btn-outline-secondary') {
 }
 
 function message(text = '', error = false) {
+  if (!text && recoveryWarning) {
+    text = recoveryWarning;
+    error = true;
+  }
   notice.hidden = !text;
   notice.className = `mt-3 ${error ? 'text-danger' : 'text-success'}`;
   notice.textContent = text;

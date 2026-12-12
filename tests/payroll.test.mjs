@@ -63,6 +63,6 @@ test('validates and round-trips backup data', () => {
 test('formats transfer text and Korean won', () => {
   const state = roster();
   const rows = draftRows(setHours(state, month, state.employees[0].id, 0.5), month);
-  assert.equal(transferText(rows), '예금주\t은행\t123-456\t5160\n예금주\t은행\t123-456\t0');
+  assert.equal(transferText(rows), '예금주\t은행\t123-456\t5160');
   assert.equal(formatWon(1234560), '1,234,560원');
 });
