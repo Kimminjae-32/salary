@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import * as payroll from '../js/payroll.js';
 import {
   emptyState, calcPay, parseHours, addEmployee, updateEmployee, setActive,
   setHours, draftRows, monthTotals, confirmMonth, unconfirmMonth, isConfirmed,
@@ -58,6 +59,49 @@ test('validates and round-trips backup data', () => {
   for (const input of ['{oops', '{}', serialize({ ...state, employees: [{}] })]) {
     assert.throws(() => deserialize(input), { message: '잘못된 백업 파일입니다' });
   }
+});
+
+function rosterWithFormerEmployee() {
+  const state = roster();
+  const [first, second] = state.employees;
+  const confirmedAt = '2026-12-12T00:00:00.000Z';
+  const december = confirmMonth(state, month, confirmedAt);
+  const november = confirmMonth(setActive(december, second.id, false), '2026-11', confirmedAt);
+  const former = setActive(setActive(november, second.id, true), first.id, false);
+  return setHours(setHours(former, '2027-01', first.id, 12.5), '2027-01', second.id, 60);
+}
+
+test('deleteEmployee removes former employees from the roster, drafts, and confirmed months', () => {
+  const state = rosterWithFormerEmployee();
+  const [first, second] = state.employees;
+  const next = payroll.deleteEmployee(state, first.id);
+  assert.deepEqual(next.employees, [second]);
+  assert.deepEqual(next.months[month].rows, [state.months[month].rows[1]]);
+  assert.equal(next.months[month].confirmedAt, state.months[month].confirmedAt);
+  assert.equal(Object.hasOwn(next.months, '2026-11'), false);
+  assert.deepEqual(next.drafts['2027-01'], { [second.id]: 60 });
+});
+
+test('confirmedMonthsWith counts confirmed months containing the employee', () => {
+  const state = rosterWithFormerEmployee();
+  assert.equal(payroll.confirmedMonthsWith(state, state.employees[0].id), 2);
+  assert.equal(payroll.confirmedMonthsWith(state, 'missing'), 0);
+});
+
+test('deleteEmployee keeps active employees', () => {
+  const state = rosterWithFormerEmployee();
+  assert.strictEqual(payroll.deleteEmployee(state, state.employees[1].id), state);
+});
+
+test('deleted state stays valid', () => {
+  const state = rosterWithFormerEmployee();
+  const next = payroll.deleteEmployee(state, state.employees[0].id);
+  assert.deepEqual(deserialize(serialize(next)), next);
+});
+
+test('deleteEmployee returns the same state for a missing employee', () => {
+  const state = rosterWithFormerEmployee();
+  assert.strictEqual(payroll.deleteEmployee(state, 'missing'), state);
 });
 
 test('formats transfer text and Korean won', () => {

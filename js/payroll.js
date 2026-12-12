@@ -31,6 +31,34 @@ export function setActive(state, id, active) {
   return updateEmployee(state, id, { active });
 }
 
+export function deleteEmployee(state, id) {
+  const employee = state.employees.find(employee => employee.id === id);
+  if (!employee || employee.active) return state;
+
+  const employees = state.employees.filter(employee => employee.id !== id);
+  const drafts = { ...state.drafts };
+  for (const [month, draft] of Object.entries(state.drafts)) {
+    if (!Object.hasOwn(draft, id)) continue;
+    const { [id]: removed, ...remaining } = draft;
+    drafts[month] = remaining;
+  }
+
+  const months = { ...state.months };
+  for (const [month, snapshot] of Object.entries(state.months)) {
+    const rows = snapshot.rows.filter(row => row.employeeId !== id);
+    if (rows.length === snapshot.rows.length) continue;
+    if (rows.length) months[month] = { ...snapshot, rows };
+    else delete months[month];
+  }
+
+  return { ...state, employees, drafts, months };
+}
+
+export function confirmedMonthsWith(state, id) {
+  return Object.values(state.months).filter(snapshot =>
+    snapshot.rows.some(row => row.employeeId === id)).length;
+}
+
 export function setHours(state, month, employeeId, hours) {
   if (isConfirmed(state, month)) return state;
   const draft = { ...state.drafts[month], [employeeId]: hours };

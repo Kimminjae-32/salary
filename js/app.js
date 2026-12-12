@@ -1,7 +1,7 @@
 import {
   addEmployee, updateEmployee, setActive, setHours, draftRows, monthTotals,
   confirmMonth, unconfirmMonth, isConfirmed, serialize, deserialize, parseHours,
-  transferText, formatWon, calcPay, emptyState,
+  transferText, formatWon, calcPay, emptyState, deleteEmployee, confirmedMonthsWith,
 } from './payroll.js';
 import { loadState } from './storage.js';
 import { debounce, initialAction, isEmptyState } from './sync.js';
@@ -320,6 +320,22 @@ function renderStaff(focusForm = false) {
         hoursSave.flush();
         if (commit(latest => setActive(latest, staff.id, !active))) render();
       }));
+      if (!active) {
+        actions.append(button('삭제', () => {
+          const count = confirmedMonthsWith(state, staff.id);
+          const confirmation = count
+            ? `${staff.name} 직원과 월별 기록 ${count}개월치에 있는 이 직원의 급여 줄을 삭제합니다. 되돌릴 수 없습니다. 삭제할까요?`
+            : `${staff.name} 직원을 삭제합니다. 되돌릴 수 없습니다. 삭제할까요?`;
+          if (!window.confirm(confirmation)) return;
+          hoursSave.flush();
+          if (commit(latest => deleteEmployee(latest, staff.id))) {
+            if (editingEmployee === staff.id) editingEmployee = undefined;
+            if (historyMonth && !isConfirmed(state, historyMonth)) historyMonth = undefined;
+            render();
+            message('직원을 삭제했습니다.');
+          }
+        }, 'btn-outline-danger'));
+      }
       item.append(info, actions);
       list.append(item);
     }
