@@ -7,9 +7,15 @@
 - 카페24 SSD 가상서버(Ubuntu 22.04, `203.245.30.18`)에 PocketBase를 설치해 데이터와 로그인을 맡긴다.
 - 주소는 새 DuckDNS 하위 도메인(사용자가 만든다, 예: `<이름>.duckdns.org`)을 쓴다.
 
+## 사용자 결정 변경 (2026-12-13)
+
+- 사이트 화면은 지금처럼 GitHub Pages(`https://kimminjae-32.github.io/salary/`)에 둔다. 카페24 서버의 PocketBase는 DB와 API만 맡는다.
+- 따라서 `pb_public`을 쓰지 않고, PocketBase는 `--origins=https://kimminjae-32.github.io`로 그 출처의 요청만 받는다. API 주소는 `js/server-config.js`에 적는다.
+- 서버 배포는 GitHub Actions 대신 코디네이터가 `server/deploy.sh`로 직접 한다(훅·마이그레이션은 거의 바뀌지 않는다).
+
 ## 코디네이터가 정한 것
 
-- 사이트 화면도 PocketBase가 같은 주소에서 내보낸다(`pb_public`). GitHub Pages는 이전이 끝나면 끈다.
+- (변경됨, 위 항목 참고) ~~사이트 화면도 PocketBase가 같은 주소에서 내보낸다.~~
 - 로그인은 PocketBase 이메일/비밀번호. 계정은 관리자가 만들고 공개 가입은 막는다.
 - 코드는 계속 GitHub 저장소에서 관리하고, `main`에 push하면 GitHub Actions가 서버에 반영한다(codexia-server와 같은 방식).
 - PocketBase 서버 v0.40.6, JS SDK 0.29.0(jsDelivr ESM, 버전 고정).
