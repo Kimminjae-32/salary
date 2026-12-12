@@ -26,4 +26,4 @@ v0.40.6에서 마이그레이션 콜백과 컬렉션 및 레코드 저장, 업�
 
 ## 수동 배포
 
-서버 설치 후 이 저장소에서 Git Bash를 열고 `bash server/deploy.sh HOST`를 실행합니다. `HOST`는 서버 IP 또는 도메인입니다. SSH로 `root`에 로그인할 수 있어야 합니다. 스크립트는 훅과 마이그레이션을 임시 디렉터리에 받은 뒤 교체하고, `salary-server`를 재시작해 API 상태를 확인합니다.
+서버 설치 후 이 저장소에서 Git Bash를 열고 `bash server/deploy.sh HOST`를 실행합니다. `HOST`는 서버 IP 또는 도메인입니다. SSH로 `root`에 로그인할 수 있어야 합니다. 스크립트는 훅과 마이그레이션을 임시 디렉터리에 받은 뒤 교체하고, `salary-server`를 재시작해 API 상태를 확인합니다. 새 마이그레이션은 재시작할 때 자동으로 적용됩니다. `2_ledger.js`는 가계부 컬렉션 `ledger_entries`, `ledger_categories`와 기본 분류 13개를 만듭니다.

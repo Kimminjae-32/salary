@@ -9,6 +9,24 @@ const unavailable = () => Object.assign(new Error('Cloud unavailable'), { code: 
 let account;
 let session;
 let callbacks;
+let sdk;
+let auth = null;
+const authListeners = new Set();
+
+export function loadSdk() {
+  return sdk ??= import(sdkUrl);
+}
+
+export function onAuthChange(listener) {
+  authListeners.add(listener);
+  listener(auth);
+  return () => authListeners.delete(listener);
+}
+
+function publishAuth(value) {
+  auth = value;
+  for (const listener of authListeners) listener(value);
+}
 
 export function isConfigured() {
   return Boolean(serverUrl.trim());
@@ -16,7 +34,7 @@ export function isConfigured() {
 
 export async function startCloud(handlers) {
   callbacks = handlers;
-  const { default: PocketBase, BaseAuthStore } = await import(sdkUrl);
+  const { default: PocketBase, BaseAuthStore } = await loadSdk();
   account = new PocketBase(serverUrl);
   account.authStore.onChange((token, record) => {
     if (session && session.id === record?.id && session.token === token) return;
@@ -32,6 +50,7 @@ export async function startCloud(handlers) {
     }
     if (!record || !account.authStore.isValid) {
       if (token) return account.authStore.clear();
+      if (auth) publishAuth(null);
       callbacks.onUser(null);
       callbacks.onStatus('signed-out');
       return;
@@ -48,6 +67,7 @@ export async function startCloud(handlers) {
     };
     current.queue = createWriteQueue({ run: updater => transact(current, updater) });
     session = current;
+    publishAuth({ id: record.id, token, record });
     callbacks.onUser({ email: record.email });
     try {
       const cached = JSON.parse(localStorage.getItem(current.cacheKey));
